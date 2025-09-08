@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>資優班排課系統 - Canvas 驅動版</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<style>
+  :root { --card: #fff; --line: #e5e7eb; }
+  body { font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%); }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; box-shadow: 0 10px 24px rgba(2, 6, 23, .06); }
+  .tagchip { display: flex; align-items: center; gap: 8px; margin: 6px 8px 0 0; padding: 6px 10px; border-radius: 9999px; border: 1px solid var(--line); background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%); font-size: .8rem; flex-wrap: wrap; }
+  .chip-btn { border: 1px solid #d1d5db; background: #fff; border-radius: 9999px; font-size: .72rem; line-height: 1; padding: .2rem .5rem; }
+  .btn { border: 1px solid #d1d5db; background: #ffffff; border-radius: .6rem; padding: .4rem .72rem; font-size: .86rem; cursor: pointer; transition: .2s; }
+  .btn:hover { background: #f3f4f6; border-color: #9ca3af; }
+  .inline-input { border: 1px solid #cbd5e1; border-radius: 9999px; padding: .15rem .5rem; font-size: .8rem; background: #fff; }
+  .float-tools { position: fixed; bottom: 16px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 10px; background: rgba(255, 255, 255, .98); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 20px rgba(0, 0, 0, .18); z-index: 9999; max-width: 280px; }
+  .float-tools .btn { padding: .38rem .6rem; font-size: .8rem; box-shadow: 0 2px 6px rgba(0, 0, 0, .12); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: #fff; border-radius: 9999px; padding: .2rem .5rem; font-size: .72rem; }
+  .stats-block { font-size: .78rem; color: #334155; text-align: left; max-height: 180px; overflow: auto; line-height: 1.35; }
+  #timetable-canvas { display: block; width: 100%; cursor: pointer; }
+  .course.dragging { opacity: 0.5; }
+</style>
+</head>
+<body class="p-4">
+  <div id="notification-area" class="fixed top-5 right-5 z-50"></div>
+  <h1 class="text-xl font-bold mb-2">資優班排課系統 (Canvas 版)</h1>
+  <p class="text-xs text-slate-600 mb-3">點選或拖曳「課程池」中的課程來安排課表。課表由 Canvas 繪製，支援響應式與滑鼠互動。</p>
+
+  <section class="grid lg:grid-cols-4 gap-4 mb-4">
+    <div id="timetable" class="panel overflow-auto lg:col-span-3">
+        <canvas id="timetable-canvas"></canvas>
+    </div>
+    <div class="panel">
+        <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+            <h2 class="font-semibold">課程池-拖曳或點選到左方課表</h2>
+            <span id="selectedBadge" class="hidden badge ml-auto"></span>
+        </div>
+        <div id="pool" class="flex flex-wrap gap-2 p-1"></div>
+    </div>
+  </section>
+  
+  <section class="mb-24">
+    <div class="panel">
+        <div class="flex items-center justify-between mb-2">
+            <h2 class="font-semibold">教師設定 / 課程與年級（衝：允許衝堂與否）</h2>
+            <button id="addTeacherBtn" class="btn text-xs">新增老師</button>
+        </div>
+        <div id="teacherBox" class="space-y-3"></div>
+    </div>
+  </section>
+
+  <footer class="text-center text-xs text-slate-500 py-4 -mt-20">
+    加昌國小楊政儒老師設計開發，開發工具：Gemini vibecoding
+  </footer>
+
+  <div class="float-tools">
+    <div class="stats-block">
+      <div id="stats">尚無排程</div>
+      <div id="caps" class="mt-1"></div>
+    </div>
+    <div class="flex items-center gap-2 mb-1 text-sm">
+        <label for="pdfVersion">PDF 版本：</label>
+        <input id="pdfVersion" type="text" value="1" class="inline-input w-12 text-center"/>
+    </div>
+    <div class="flex gap-2 mt-1">
+      <button id="jsonImportBtn" class="btn" title="匯入 JSON 設定檔">匯入 JSON</button>
+      <input type="file" id="jsonImportInput" accept=".json" class="hidden">
+      <button id="jsonExportBtn" class="btn" title="匯出 JSON 設定檔">匯出 JSON</button>
+      <button id="pdfBtn" class="btn" title="匯出 PDF">匯出 PDF</button>
+    </div>
+  </div>
+
+  <!-- Custom Modal -->
+  <div id="custom-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 z-50 flex justify-center items-center">
+    <div class="bg-white rounded-lg p-6 shadow-xl w-full max-w-sm">
+      <p id="modal-message" class="text-center mb-4"></p>
+      <div class="flex justify-center gap-4">
+        <button id="modal-confirm-btn" class="btn bg-red-500 text-white hover:bg-red-600 border-red-500">確定</button>
+        <button id="modal-cancel-btn" class="btn">取消</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(()=>{
+// ===== 狀態與工具 =====
+const GRADES = ['G3', 'G4', 'G5', 'G6', '中年級', '高年級', '不分年級'];
+const GRADE_MAP = {
+    'G3': ['G3'], 'G4': ['G4'], 'G5': ['G5'], 'G6': ['G6'],
+    '中年級': ['G3', 'G4'],
+    '高年級': ['G5', 'G6'],
+    '不分年級': ['G3', 'G4', 'G5', 'G6']
+};
+let teachers = [
+    {id: 'T1', name: '老師A', role: '導師', tags: ['創造力', '獨立研究', '自然'], cap: 18},
+    {id: 'T2', name: '老師B', role: '專任', tags: ['社會', '人文', '數學'], cap: 20},
+    {id: 'T3', name: '老師C', role: '專任', tags: ['閱讀', '表達', '資訊'], cap: 20}
+];
+let activeTags = {};
+let avail = {}; // avail[tid][tag][grade] = { enabled: boolean, allowConflict: boolean }
+let quotas = {};
+let events = [];
+let selected = null;
+
+const COLORS = ['#dbeafe', '#fde68a', '#bbf7d0', '#fecaca', '#e9d5ff', '#a7f3d0', '#fed7aa', '#fbcfe8'];
+const colorOf = (teacherId) => {
+    const idx = teachers.findIndex(t => t.id === teacherId);
+    return COLORS[idx % COLORS.length] || '#e2e8f0';
+};
+const T = id => teachers.find(t => t.id === id);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
+const $ = s => document.querySelector(s);
+
+// ===== UI 工具 (Modal & Notification) =====
+const modal = $('#custom-modal');
+const modalMessage = $('#modal-message');
+const modalConfirmBtn = $('#modal-confirm-btn');
+const modalCancelBtn = $('#modal-cancel-btn');
+let onConfirmCallback = null;
+
+function openModal(message, onConfirm) {
+    modalMessage.textContent = message;
+    onConfirmCallback = onConfirm;
+    modal.classList.remove('hidden');
+}
+
+function closeModal() {
+    modal.classList.add('hidden');
+    onConfirmCallback = null;
+}
+
+modalConfirmBtn.addEventListener('click', () => {
+    if (onConfirmCallback) onConfirmCallback();
+    closeModal();
+});
+modalCancelBtn.addEventListener('click', closeModal);
+
+function showNotification(message, type = 'error') {
+    const notificationArea = $('#notification-area');
+    const notification = document.createElement('div');
+    const bgColor = type === 'error' ? 'bg-red-500' : 'bg-blue-500';
+    notification.className = `p-3 rounded-lg shadow-lg text-white ${bgColor} mb-2 transition-opacity duration-300`;
+    notification.textContent = message;
+    notificationArea.appendChild(notification);
+    setTimeout(() => {
+        notification.classList.add('opacity-0');
+        setTimeout(() => notification.remove(), 300);
+    }, 2500);
+}
+
+// ===== Canvas 相關設定與狀態 =====
+const canvas = $('#timetable-canvas');
+const ctx = canvas.getContext('2d');
+const PERIODS = ['早自習', '第1節', '第2節', '第3節', '第4節', '午休', '第5節', '第6節', '第7節'];
+const DAYS = ['一', '二', '三', '四', '五'];
+const HEADER_H = 40, HEADER_W = 60, GRID_LINE_COLOR = '#e2e8f0', FONT_COLOR = '#334155';
+const PDF_GRID_LINE_COLOR = '#a0aec0';
+let cellW = 0, cellH = 0;
+let mousePos = { x: -1, y: -1, col: -1, row: -1 };
+let isDraggingFromCanvas = false, draggedEvent = null, wasDragged = false, mouseDownOnEvent = null;
+
+// ===== 載入與儲存 =====
+function safeLoad() {
+    try { const ts = localStorage.getItem('gifted-teachers'); if(ts){ const parsed = JSON.parse(ts); if(Array.isArray(parsed) && parsed.length > 0) teachers = parsed; } } catch (e) { console.error("Failed to load teachers", e); }
+    try { const ev = localStorage.getItem('gifted-events'); if (ev) events = JSON.parse(ev) || []; } catch (e) { console.error("Failed to load events", e); }
+    try { const at = localStorage.getItem('gifted-activeTags'); if (at) { const o = JSON.parse(at); activeTags = {}; Object.keys(o || {}).forEach(k => activeTags[k] = new Set(o[k])); } } catch (e) { console.error("Failed to load activeTags", e); }
+    try { 
+        const av = localStorage.getItem('gifted-avail'); 
+        if (av) {
+            avail = JSON.parse(av) || {};
+            Object.keys(avail).forEach(tid => Object.keys(avail[tid]).forEach(tag => Object.keys(avail[tid][tag]).forEach(g => { if (typeof avail[tid][tag][g] === 'boolean') avail[tid][tag][g] = { enabled: avail[tid][tag][g], allowConflict: false }; })));
+        }
+    } catch (e) { console.error("Failed to load avail", e); }
+    try { const qt = localStorage.getItem('gifted-quotas'); if (qt) quotas = JSON.parse(qt) || {}; } catch (e) { console.error("Failed to load quotas", e); }
+    teachers.forEach(t => {
+        if (!t.tags) t.tags = [];
+        if (!t.role) t.role = '導師';
+        if (!t.cap) t.cap = t.role === '導師' ? 18 : 20;
+    });
+}
+
+function save() {
+    localStorage.setItem('gifted-teachers', JSON.stringify(teachers));
+    localStorage.setItem('gifted-events', JSON.stringify(events));
+    localStorage.setItem('gifted-activeTags', JSON.stringify(Object.fromEntries(Object.entries(activeTags).map(([k, v]) => [k, [...v]]))));
+    localStorage.setItem('gifted-avail', JSON.stringify(avail));
+    localStorage.setItem('gifted-quotas', JSON.stringify(quotas));
+}
+
+function renderAll() {
+    renderTeachers();
+    buildPool();
+    drawTimetable();
+    updateStats();
+}
+
+// ===== 教師卡片 (DOM) =====
+function addTeacher() {
+    const newId = 'T' + Date.now();
+    const newTeacher = { id: newId, name: `老師 ${teachers.length + 1}`, role: '專任', tags: ['新課程'], cap: 20 };
+    teachers.push(newTeacher);
+    activeTags[newId] = new Set(newTeacher.tags);
+    avail[newId] = {}; quotas[newId] = {};
+    renderAll();
+    save();
+}
+
+function validateTeacherCap(teacher, cardElement) {
+    if (!teacher || !cardElement) return;
+    const warningEl = cardElement.querySelector(`[data-cap-warning='${teacher.id}']`);
+    if (!warningEl) return;
+    const scheduledCount = events.filter(ev => ev.teacherId === teacher.id).length;
+    if (scheduledCount > teacher.cap) {
+        warningEl.textContent = `已排 ${scheduledCount} 節，超過上限！`;
+        warningEl.classList.remove('hidden');
+    } else {
+        warningEl.classList.add('hidden');
+    }
+}
+
+function renderTeachers() {
+    const box = $('#teacherBox');
+    box.innerHTML = '';
+    teachers.forEach(t => {
+        if (!activeTags[t.id]) activeTags[t.id] = new Set(t.tags);
+        avail[t.id] = avail[t.id] || {}; quotas[t.id] = quotas[t.id] || {};
+        const card = document.createElement('div');
+        card.className = 'border rounded-xl p-3 bg-white/90';
+        card.dataset.teacherId = t.id;
+        card.innerHTML = `
+      <div class='flex items-center gap-2 mb-2 flex-wrap'>
+        <span class='text-xs text-slate-500'>姓名</span>
+        <input data-action='rename-teacher' class='border rounded px-2 py-1 text-sm w-24' value='${t.name}'/>
+        <span class='text-xs text-slate-500 ml-2'>角色</span>
+        <select data-action='change-role' class='border rounded px-2 py-1 text-sm'>
+          <option ${t.role === '導師' ? 'selected' : ''}>導師</option>
+          <option ${t.role === '專任' ? 'selected' : ''}>專任</option>
+        </select>
+        <span class='text-xs text-slate-500 ml-2'>節數上限</span>
+        <input type="number" data-action='change-cap' class='border rounded px-2 py-1 text-sm w-16' value='${t.cap}' min="1" max="40"/>
+        <span data-cap-warning='${t.id}' class="text-xs text-red-500 ml-1 hidden"></span>
+        <button type="button" class="btn text-xs text-rose-700 ml-auto" data-action='delete-teacher'>刪除老師</button>
+      </div>
+      <div class='flex items-center gap-2 mb-1 flex-wrap'>
+        <span class='text-xs text-slate-500'>新增課程</span>
+        <input data-tag-input class='border rounded px-2 py-1 text-sm w-44' placeholder='例如：創造力專題'/>
+        <button type='button' class='btn text-xs' data-action='add-tag'>加入</button>
+      </div>
+      <div class='text-xs text-slate-600 mb-1'>課程標籤（勾選啟用／改名／刪除；各年級可設「節數」）</div>
+      <div data-tagbox='${t.id}' class='flex flex-wrap'></div>`;
+        box.appendChild(card);
+        renderTagChips(t);
+        validateTeacherCap(t, card);
+    });
+}
+
+function renderTagChips(t) {
+    const box = document.querySelector(`[data-tagbox='${t.id}']`);
+    box.innerHTML = '';
+    (t.tags || []).forEach(tag => {
+        avail[t.id][tag] = avail[t.id][tag] || Object.fromEntries(GRADES.map(g => [g, {enabled: false, allowConflict: false}])); // Default to unchecked
+        quotas[t.id][tag] = quotas[t.id][tag] || Object.fromEntries(GRADES.map(g => [g, 1]));
+        const chip = document.createElement('div');
+        chip.className = 'tagchip';
+        chip.style.background = colorOf(t.id);
+        chip.dataset.tag = tag;
+        chip.innerHTML = `
+            <label class='flex items-center gap-2'><input type='checkbox' data-action='toggle-active-tag' ${activeTags[t.id]?.has(tag) ? 'checked' : ''}><span class='font-medium' data-tagname>${tag}</span></label>
+            <button type='button' class='chip-btn' data-action='rename-tag'>改名</button>
+            <button type='button' class='chip-btn text-rose-700' data-action='delete-tag'>刪除</button>
+            <span class='ml-1 text-[11px] text-slate-600'>年級：</span>`;
+        
+        GRADES.forEach(g => {
+            const row = document.createElement('label');
+            row.className = 'ml-1 inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 border rounded';
+            const gradeData = avail[t.id][tag][g] || { enabled: false, allowConflict: false };
+            row.innerHTML = `
+                <input type='checkbox' data-grade='${g}' data-action='toggle-grade-avail' ${gradeData.enabled ? 'checked' : ''}>
+                <span>${g}</span>
+                <input type='checkbox' data-grade='${g}' data-action='toggle-grade-conflict' ${gradeData.allowConflict ? 'checked' : ''} title="允許同年級衝堂" class="ml-1">
+                <span class="cursor-help" title="允許同年級衝堂">衝</span>`;
+            const num = document.createElement('input');
+            num.type = 'number'; num.min = 1; num.max = 8; num.value = quotas[t.id][tag][g] || 1;
+            num.className = 'w-12 border rounded px-1 text-xs ml-1';
+            num.dataset.grade = g;
+            num.dataset.action = 'change-grade-quota';
+            row.appendChild(num);
+            chip.appendChild(row);
+        });
+        box.appendChild(chip);
+    });
+}
+
+
+// ===== Event Delegation for Teacher Box =====
+$('#teacherBox').addEventListener('click', (e) => {
+    const target = e.target;
+    const action = target.dataset.action;
+    if (!action) return;
+    const card = target.closest('[data-teacher-id]');
+    if (!card) return;
+    const teacherId = card.dataset.teacherId;
+    const teacher = T(teacherId);
+    if (!teacher) return;
+    if (action === 'delete-teacher') {
+        e.stopPropagation();
+        openModal(`確定要刪除「${teacher.name}」嗎？`, () => {
+            teachers = teachers.filter(t => t.id !== teacherId);
+            events = events.filter(ev => ev.teacherId !== teacherId);
+            delete activeTags[teacherId]; delete avail[teacherId]; delete quotas[teacherId];
+            renderAll(); save();
+        });
+        return;
+    }
+    if(action === 'add-tag') {
+        const input = card.querySelector("[data-tag-input]");
+        const value = input.value.trim();
+        if (value && !teacher.tags.includes(value)) {
+            teacher.tags.push(value);
+            activeTags[teacherId].add(value);
+            avail[teacherId][value] = avail[teacherId][value] || Object.fromEntries(GRADES.map(g => [g, { enabled: false, allowConflict: false }]));
+            quotas[teacherId][value] = quotas[teacherId][value] || Object.fromEntries(GRADES.map(g => [g, 1]));
+            input.value = '';
+            renderTagChips(teacher); buildPool(); save();
+        }
+        return;
+    }
+    const chip = target.closest('[data-tag]');
+    if(chip) {
+        const tagName = chip.dataset.tag;
+        if(action === 'delete-tag') {
+            openModal(`確定要刪除課程「${tagName}」嗎？`, () => {
+                teacher.tags = teacher.tags.filter(item => item !== tagName);
+                activeTags[teacherId]?.delete(tagName);
+                delete avail[teacherId]?.[tagName]; delete quotas[teacherId]?.[tagName];
+                events = events.filter(ev => !(ev.teacherId === teacherId && ev.subjectId === tagName));
+                renderAll(); save();
+            });
+        }
+        if (action === 'rename-tag') {
+            const nameSpan = chip.querySelector(`[data-tagname]`);
+            if (!nameSpan || nameSpan.querySelector('input')) return;
+            nameSpan.innerHTML = '';
+            const input = document.createElement('input');
+            input.type = 'text'; input.className = 'inline-input w-24'; input.value = tagName;
+            nameSpan.appendChild(input);
+            input.focus(); input.select();
+            
+            const saveChange = () => {
+                const newTag = input.value.trim();
+                if (newTag && newTag !== tagName) {
+                    if (teacher.tags.includes(newTag)) { 
+                        showNotification('課程名稱重複！'); renderTagChips(teacher); return; 
+                    }
+                    teacher.tags = teacher.tags.map(item => item === tagName ? newTag : item);
+                    if (activeTags[teacherId]?.has(tagName)) { activeTags[teacherId].delete(tagName); activeTags[teacherId].add(newTag); }
+                    if (avail[teacherId]?.[tagName]) { avail[teacherId][newTag] = avail[teacherId][tagName]; delete avail[teacherId][tagName]; }
+                    if (quotas[teacherId]?.[tagName]) { quotas[teacherId][newTag] = quotas[teacherId][tagName]; delete quotas[teacherId][tagName]; }
+                    events.forEach(ev => { if (ev.teacherId === teacherId && ev.subjectId === tagName) ev.subjectId = newTag; });
+                    renderAll(); save();
+                } else { renderTagChips(teacher); }
+            };
+            input.addEventListener('blur', saveChange);
+            input.addEventListener('keydown', (evt) => { if (evt.key === 'Enter') input.blur(); if (evt.key === 'Escape') renderTagChips(teacher); });
+        }
+    }
+});
+$('#teacherBox').addEventListener('change', (e) => {
+    const target = e.target;
+    const action = target.dataset.action;
+    if (!action) return;
+    const card = target.closest('[data-teacher-id]');
+    if (!card) return;
+    const teacherId = card.dataset.teacherId;
+    const teacher = T(teacherId);
+    if (!teacher) return;
+    if (action === 'rename-teacher') { teacher.name = target.value.trim() || teacher.name; renderAll(); save(); }
+    if (action === 'change-role') { teacher.role = target.value; teacher.cap = teacher.role === '導師' ? 18 : 20; renderTeachers(); drawTimetable(); save(); }
+    if(action === 'change-cap') { 
+        const newCap = parseInt(target.value, 10); 
+        if (!isNaN(newCap) && newCap > 0) { 
+            teacher.cap = newCap; 
+            updateStats(); 
+            save(); 
+            validateTeacherCap(teacher, card);
+        }
+    }
+    
+    const chip = target.closest('[data-tag]');
+    if (chip) {
+        const tagName = chip.dataset.tag;
+        if(action === 'toggle-active-tag') { if (target.checked) activeTags[teacherId].add(tagName); else activeTags[teacherId].delete(tagName); buildPool(); save(); }
+        const grade = target.dataset.grade;
+        if (grade) {
+             if (!avail[teacherId][tagName][grade] || typeof avail[teacherId][tagName][grade] !== 'object') {
+                avail[teacherId][tagName][grade] = { enabled: true, allowConflict: false };
+             }
+            if (action === 'toggle-grade-avail') { avail[teacherId][tagName][grade].enabled = target.checked; buildPool(); save(); }
+            if (action === 'toggle-grade-conflict') { avail[teacherId][tagName][grade].allowConflict = target.checked; save(); }
+            if (action === 'change-grade-quota') { quotas[teacherId][tagName][grade] = Math.max(1, Math.min(8, parseInt(target.value) || 1)); buildPool(); save(); }
+        }
+    }
+});
+
+// ===== 課程池 (DOM) & Drag-and-Drop =====
+function usageMap() { const m = new Map(); events.forEach(e => { const k = `${e.teacherId}|${e.subjectId}|${e.grade}`; m.set(k, (m.get(k) || 0) + 1); }); return m; }
+function buildPool() {
+    const pool = $('#pool'), badge = $('#selectedBadge'); pool.innerHTML = '';
+    if (selected) { badge.classList.remove('hidden'); badge.textContent = `已選：${selected.grade}｜${selected.subjectId}｜${T(selected.teacherId)?.name || ''}`; } 
+    else { badge.classList.add('hidden'); }
+    const used = usageMap();
+    teachers.forEach(t => {
+        (t.tags || []).forEach(tag => {
+            if (!activeTags[t.id]?.has(tag)) return;
+            GRADES.forEach(g => {
+                if (avail[t.id]?.[tag]?.[g]?.enabled === false) return;
+                const quota = quotas[t.id]?.[tag]?.[g] || 1;
+                const usedCnt = used.get(`${t.id}|${tag}|${g}`) || 0;
+                if (usedCnt >= quota) return;
+                const el = document.createElement('div');
+                el.className = 'course rounded-lg px-2 py-1 text-sm cursor-pointer';
+                el.draggable = true;
+                el.dataset.teacherId = t.id;
+                el.dataset.subjectId = tag;
+                el.dataset.grade = g;
+                el.style.background = colorOf(t.id);
+                el.textContent = `${g}｜${tag}｜${t.name}`;
+                el.title = `剩 ${quota - usedCnt}/${quota}`;
+                el.onclick = () => { selected = { teacherId: t.id, subjectId: tag, grade: g }; buildPool(); };
+                pool.appendChild(el);
+            });
+        });
+    });
+}
+const pool = $('#pool');
+pool.addEventListener('dragstart', (e) => {
+    const courseEl = e.target.closest('.course');
+    if (!courseEl) return;
+    const courseData = { teacherId: courseEl.dataset.teacherId, subjectId: courseEl.dataset.subjectId, grade: courseEl.dataset.grade };
+    e.dataTransfer.setData('application/json', JSON.stringify(courseData));
+    e.dataTransfer.effectAllowed = 'move';
+    courseEl.classList.add('dragging');
+});
+pool.addEventListener('dragend', (e) => {
+    const courseEl = e.target.closest('.course');
+    if(courseEl) courseEl.classList.remove('dragging');
+});
+
+// ===== Canvas 繪圖核心 =====
+function setupCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const desiredCellHeight = 80;
+    canvas.width = rect.width * dpr;
+    canvas.height = (HEADER_H + PERIODS.length * desiredCellHeight) * dpr;
+    canvas.style.height = `${canvas.height / dpr}px`;
+    ctx.scale(dpr, dpr);
+    cellW = (canvas.width / dpr - HEADER_W) / DAYS.length;
+    cellH = (canvas.height / dpr - HEADER_H) / PERIODS.length;
+    drawTimetable();
+}
+function drawTimetable(isForPDF = false) {
+    const w = canvas.width / (window.devicePixelRatio || 1);
+    const h = canvas.height / (window.devicePixelRatio || 1);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    ctx.strokeStyle = isForPDF ? PDF_GRID_LINE_COLOR : GRID_LINE_COLOR;
+    ctx.lineWidth = isForPDF ? 1.5 : 1;
+    ctx.font = '13px sans-serif'; ctx.fillStyle = FONT_COLOR; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    
+    PERIODS.forEach((p, i) => { const y = HEADER_H + i * cellH; ctx.fillText(p, HEADER_W / 2, y + cellH / 2); ctx.beginPath(); ctx.moveTo(HEADER_W, y); ctx.lineTo(w, y); ctx.stroke(); });
+    DAYS.forEach((d, i) => { const x = HEADER_W + i * cellW; ctx.fillText(d, x + cellW / 2, HEADER_H / 2); ctx.beginPath(); ctx.moveTo(x, HEADER_H); ctx.lineTo(x, h); ctx.stroke(); });
+    ctx.beginPath(); ctx.moveTo(HEADER_W, h); ctx.lineTo(w, h); ctx.stroke(); ctx.beginPath(); ctx.moveTo(w, HEADER_H); ctx.lineTo(w, h); ctx.stroke();
+
+    if (mousePos.col >= 0 && mousePos.row >= 0) {
+        ctx.fillStyle = 'rgba(66, 153, 225, 0.1)';
+        ctx.fillRect(HEADER_W + mousePos.col * cellW, HEADER_H + mousePos.row * cellH, cellW, cellH);
+    }
+    
+    const scheduleMap = new Map();
+    events.forEach(e => {
+        const key = `${e.day}-${e.period}`;
+        if (!scheduleMap.has(key)) scheduleMap.set(key, []);
+        scheduleMap.get(key).push(e);
+    });
+    scheduleMap.forEach((eventsInCell) => {
+        eventsInCell.forEach((event, index) => drawEvent(event, index, eventsInCell.length));
+    });
+}
+function drawEvent(e, index, totalInCell) {
+    const itemHeight = cellH / totalInCell;
+    const x = HEADER_W + (e.day - 1) * cellW;
+    const y = HEADER_H + (e.period - 1) * cellH + index * itemHeight;
+    const padding = 4;
+    
+    ctx.fillStyle = colorOf(e.teacherId); ctx.beginPath(); ctx.roundRect(x + padding, y + padding, cellW - padding * 2, itemHeight - padding * 2, 6); ctx.fill();
+    ctx.fillStyle = '#1e293b';
+    const normalFont = '12px "Times New Roman", ui-sans-serif, system-ui';
+    const boldFont = 'bold 12px "Times New Roman", ui-sans-serif, system-ui';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    const teacher = T(e.teacherId);
+    
+    const textLeftPadding = 8, textRightPadding = 24, textX = x + padding + textLeftPadding;
+    const textMaxWidth = cellW - padding * 2 - textLeftPadding - textRightPadding;
+    const truncate = (text, width, font) => {
+        ctx.font = font;
+        if (ctx.measureText(text).width <= width) return text;
+        let truncated = text;
+        while (ctx.measureText(truncated + '…').width > width && truncated.length > 0) {
+            truncated = truncated.slice(0, -1);
+        }
+        return truncated + '…';
+    };
+
+    if (itemHeight > 40) {
+        let currentX = textX;
+        const gradePart = `${e.grade}｜`;
+        const teacherPart = teacher ? teacher.name : '';
+        ctx.font = normalFont; ctx.fillText(gradePart, currentX, y + itemHeight / 2 - 7); currentX += ctx.measureText(gradePart).width;
+        
+        const truncatedSubject = truncate(e.subjectId, textMaxWidth - ctx.measureText(gradePart).width, boldFont);
+        ctx.font = boldFont;
+        ctx.fillText(truncatedSubject, currentX, y + itemHeight / 2 - 7);
+        
+        ctx.font = normalFont;
+        const truncatedTeacher = truncate(teacherPart, textMaxWidth, normalFont);
+        ctx.fillText(truncatedTeacher, textX, y + itemHeight / 2 + 10);
+    } else {
+        const gradePart = `${e.grade}｜`, subjectPart = e.subjectId, teacherPart = teacher ? `｜${teacher.name}` : '';
+        let currentX = textX;
+        ctx.font = normalFont; ctx.fillText(gradePart, currentX, y + itemHeight / 2); currentX += ctx.measureText(gradePart).width;
+        
+        ctx.font = normalFont; const teacherWidth = ctx.measureText(teacherPart).width;
+        
+        const truncatedSubject = truncate(subjectPart, textMaxWidth - ctx.measureText(gradePart).width - teacherWidth, boldFont);
+        ctx.font = boldFont;
+        ctx.fillText(truncatedSubject, currentX, y + itemHeight / 2);
+        currentX += ctx.measureText(truncatedSubject).width;
+        
+        ctx.font = normalFont;
+        ctx.fillText(teacherPart, currentX, y + itemHeight / 2);
+    }
+    if (itemHeight > 25) {
+        const delX = x + cellW - padding - 14, delY = y + padding + 2, delR = 8;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.8)'; ctx.beginPath(); ctx.arc(delX + delR, delY + delR, delR, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(delX + 4, delY + 4); ctx.lineTo(delX + delR * 2 - 4, delY + delR * 2 - 4); ctx.moveTo(delX + delR * 2 - 4, delY + 4); ctx.lineTo(delX + 4, delY + delR * 2 - 4); ctx.stroke();
+    }
+}
+
+// ===== Canvas 互動 & 排課邏輯 =====
+function getMousePosInCanvas(evt) { const rect = canvas.getBoundingClientRect(); return { x: evt.clientX - rect.left, y: evt.clientY - rect.top }; }
+function checkConflicts(course, day, period, ignoreEventId = null) {
+    const eventsInCell = events.filter(ev => ev.day === day && ev.period === period && ev.id !== ignoreEventId);
+    if (eventsInCell.some(ev => ev.teacherId === course.teacherId)) return `衝突：${T(course.teacherId)?.name} 老師時段重複`;
+    
+    const courseGrades = GRADE_MAP[course.grade] || [course.grade];
+    for (const ev of eventsInCell) {
+        const courseData = avail[course.teacherId]?.[course.subjectId]?.[course.grade];
+        const eventData = avail[ev.teacherId]?.[ev.subjectId]?.[ev.grade];
+        if (courseData?.allowConflict || eventData?.allowConflict) continue;
+        const eventGrades = GRADE_MAP[ev.grade] || [ev.grade];
+        const hasIntersection = courseGrades.some(g => eventGrades.includes(g));
+        if (hasIntersection) return `衝突：${course.grade} 與 ${ev.grade} 時段重疊`;
+    }
+    return null;
+}
+function placeCourse(courseToPlace, day, period) {
+    if (!courseToPlace) return;
+    const conflictMessage = checkConflicts(courseToPlace, day, period);
+    if (conflictMessage) { showNotification(conflictMessage); return false; }
+    const teacher = T(courseToPlace.teacherId);
+    if (events.filter(ev => ev.teacherId === courseToPlace.teacherId).length >= teacher.cap) { showNotification(`${teacher.name} 已達上限（${teacher.cap} 節）`); return false; }
+    events.push({ id: uid(), ...courseToPlace, day, period });
+    if (selected) selected = null;
+    renderAll(); save();
+    return true;
+}
+function findEventAtPos(pos) {
+    for (let i = events.length - 1; i >= 0; i--) {
+        const e = events[i];
+        const eventsInCell = events.filter(ev => ev.day === e.day && ev.period === e.period);
+        const totalInCell = eventsInCell.length;
+        const eventIndexInCell = eventsInCell.findIndex(ev => ev.id === e.id);
+        const itemHeight = cellH / totalInCell;
+        const x = HEADER_W + (e.day - 1) * cellW, y = HEADER_H + (e.period - 1) * cellH + eventIndexInCell * itemHeight;
+        if (pos.x >= x && pos.x <= x + cellW && pos.y >= y && pos.y <= y + itemHeight) {
+            const padding = 4;
+            if (itemHeight > 25) {
+                const delX = x + cellW - padding - 14, delY = y + padding + 2, delSize = 16;
+                if (pos.x >= delX && pos.x <= delX + delSize && pos.y >= delY && pos.y <= delY + delSize) return { event: e, action: 'delete' };
+            }
+            return { event: e, action: 'drag' };
+        }
+    }
+    return null;
+}
+
+canvas.addEventListener('mousedown', e => {
+    wasDragged = false;
+    isDraggingFromCanvas = false;
+    draggedEvent = null;
+    mouseDownOnEvent = null;
+
+    const result = findEventAtPos(getMousePosInCanvas(e));
+    if (result) {
+        mouseDownOnEvent = result;
+        if (!selected && result.action === 'drag') {
+            isDraggingFromCanvas = true;
+            draggedEvent = result.event;
+        }
+    }
+});
+canvas.addEventListener('mousemove', e => {
+    const pos = getMousePosInCanvas(e);
+    if (isDraggingFromCanvas && draggedEvent) {
+        wasDragged = true;
+        const existing = events.find(ev => ev.id === draggedEvent.id);
+        if (existing) {
+            events = events.filter(ev => ev.id !== draggedEvent.id);
+        }
+        drawTimetable();
+        ctx.globalAlpha = 0.6;
+        drawEvent(draggedEvent, 0, 1); // Draw the ghost of the dragged item
+        ctx.globalAlpha = 1.0;
+    }
+    const col = Math.floor((pos.x - HEADER_W) / cellW), row = Math.floor((pos.y - HEADER_H) / cellH);
+    let needsRedraw = false;
+    if (col >= 0 && col < DAYS.length && row >= 0 && row < PERIODS.length) {
+        if (mousePos.col !== col || mousePos.row !== row) {
+            mousePos = { ...pos, col, row };
+            needsRedraw = true;
+        }
+    } else if (mousePos.col !== -1 || mousePos.row !== -1) {
+        mousePos = { x: -1, y: -1, col: -1, row: -1 };
+        needsRedraw = true;
+    }
+    if (needsRedraw && !isDraggingFromCanvas) {
+        drawTimetable();
+    }
+});
+canvas.addEventListener('mouseup', e => {
+    const pos = getMousePosInCanvas(e);
+    const col = Math.floor((pos.x - HEADER_W) / cellW);
+    const row = Math.floor((pos.y - HEADER_H) / cellH);
+    const day = col + 1;
+    const period = row + 1;
+    
+    if (wasDragged) {
+        if (isDraggingFromCanvas && draggedEvent) {
+            if (col >= 0 && col < DAYS.length && row >= 0 && row < PERIODS.length) {
+                const eventToPlace = { ...draggedEvent, day, period };
+                const conflictMessage = checkConflicts(eventToPlace, day, period, draggedEvent.id);
+                if (!conflictMessage) {
+                    events.push(eventToPlace);
+                } else {
+                    showNotification(conflictMessage);
+                    events.push(draggedEvent);
+                }
+            } else {
+                events.push(draggedEvent);
+            }
+        }
+    } else { // A click operation
+        if (selected) {
+            if (col >= 0 && col < DAYS.length && row >= 0 && row < PERIODS.length) {
+                placeCourse(selected, day, period);
+            }
+        } else if (mouseDownOnEvent && mouseDownOnEvent.action === 'delete') {
+            events = events.filter(ev => ev.id !== mouseDownOnEvent.event.id);
+        }
+    }
+    
+    isDraggingFromCanvas = false;
+    draggedEvent = null;
+    wasDragged = false;
+    mouseDownOnEvent = null;
+    renderAll();
+});
+canvas.addEventListener('mouseleave', () => { 
+    if(!isDraggingFromCanvas) {
+        mousePos = { x: -1, y: -1, col: -1, row: -1 }; 
+        drawTimetable(); 
+    }
+});
+canvas.addEventListener('dragover', (e) => { 
+    e.preventDefault(); 
+    e.dataTransfer.dropEffect = 'move'; 
+    const pos = getMousePosInCanvas(e);
+    const col = Math.floor((pos.x - HEADER_W) / cellW);
+    const row = Math.floor((pos.y - HEADER_H) / cellH);
+    if (col >= 0 && col < DAYS.length && row >= 0 && row < PERIODS.length) {
+        if (mousePos.col !== col || mousePos.row !== row) {
+            mousePos = { ...pos, col, row };
+            drawTimetable();
+        }
+    } else if (mousePos.col !== -1 || mousePos.row !== -1) {
+        mousePos = { x: -1, y: -1, col: -1, row: -1 };
+        drawTimetable();
+    }
+});
+canvas.addEventListener('drop', (e) => {
+    e.preventDefault();
+    mousePos = { x: -1, y: -1, col: -1, row: -1 }; drawTimetable();
+    try {
+        const droppedCourseData = JSON.parse(e.dataTransfer.getData('application/json'));
+        if (!droppedCourseData) return;
+        const pos = getMousePosInCanvas(e);
+        const col = Math.floor((pos.x - HEADER_W) / cellW);
+        const row = Math.floor((pos.y - HEADER_H) / cellH);
+        if (col >= 0 && col < DAYS.length && row >= 0 && row < PERIODS.length) placeCourse(droppedCourseData, col + 1, row + 1);
+    } catch (err) { console.error("Error handling drop:", err); }
+});
+
+// ===== 統計 =====
+function updateStats() {
+    const statsEl = $('#stats'), capsEl = $('#caps');
+    const byT = {}; teachers.forEach(t => byT[t.id] = 0);
+    events.forEach(e => byT[e.teacherId] = (byT[e.teacherId] || 0) + 1);
+    const total = events.length;
+    if (total === 0) { statsEl.textContent = '尚無排程'; capsEl.textContent = ''; return; }
+    statsEl.textContent = teachers.map(t => `${t.name}: ${byT[t.id] || 0}`).join('｜') + `（總計 ${total} 節）`;
+    capsEl.innerHTML = teachers.map(t => {
+        const used = byT[t.id] || 0, cap = t.cap, remain = Math.max(cap - used, 0);
+        return `<span class="badge mr-1">${t.name}（${t.role}）：已排 ${used}／上限 ${cap}，剩 ${remain}</span>`;
+    }).join('');
+}
+
+// ===== 檔案處理 =====
+const onPdf = async () => {
+    const timetableEl = $('#timetable');
+    if (!timetableEl) return;
+    const version = $('#pdfVersion').value.trim() || '1';
+    const title = `預排課表第 ${version} 版`;
+    const titleEl = document.createElement('h2');
+    titleEl.textContent = title;
+    titleEl.className = 'text-center text-2xl font-bold pt-4 pb-2';
+    try {
+        drawTimetable(true);
+        timetableEl.prepend(titleEl);
+        const canvasCapture = await html2canvas(timetableEl, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
+        const dataUrl = canvasCapture.toDataURL('image/png', 1.0);
+        const { jsPDF } = window.jspdf;
+        const pdf = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+        const pdfW = pdf.internal.pageSize.getWidth(), pdfH = pdf.internal.pageSize.getHeight(), margin = 40;
+        const contentW = canvasCapture.width, contentH = canvasCapture.height, contentRatio = contentW / contentH;
+        const availableWidth = pdfW - (margin * 2), availableHeight = pdfH - (margin * 2);
+        let imgW, imgH;
+        if ( (availableWidth / availableHeight) > contentRatio ) { imgH = availableHeight; imgW = imgH * contentRatio; } 
+        else { imgW = availableWidth; imgH = imgW / contentRatio; }
+        const x = (pdfW - imgW) / 2, y = (pdfH - imgH) / 2;
+        pdf.addImage(dataUrl, 'PNG', x, y, imgW, imgH);
+        const y_date = new Date();
+        pdf.save(`giftedschedule_${y_date.getFullYear()}${String(y_date.getMonth() + 1).padStart(2, '0')}${String(y_date.getDate()).padStart(2, '0')}.pdf`);
+    } catch(e) {
+        console.error("PDF export failed:", e);
+        showNotification("PDF 匯出失敗，請再試一次。");
+    } finally {
+        if (timetableEl.contains(titleEl)) {
+            titleEl.remove();
+        }
+        drawTimetable();
+    }
+};
+function exportJSON() {
+    const state = window.giftedAPI.getState();
+    const dataStr = JSON.stringify(state, null, 2);
+    const blob = new Blob([dataStr], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = `gifted_backup_${Date.now()}.json`; a.click(); URL.revokeObjectURL(url);
+}
+function importJSON(event) {
+    const file = event.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        try {
+            const data = JSON.parse(e.target.result);
+            if (data && data.teachers && data.events) { window.giftedAPI.setState(data); showNotification('設定已成功匯入！', 'success'); } 
+            else { showNotification('檔案格式不正確。'); }
+        } catch (error) { showNotification('讀取檔案時發生錯誤。'); }
+        event.target.value = '';
+    };
+    reader.readAsText(file);
+}
+
+// ===== 啟動 =====
+safeLoad();
+setupCanvas();
+renderAll();
+window.addEventListener('resize', setupCanvas);
+$('#addTeacherBtn').addEventListener('click', addTeacher);
+$('#pdfBtn').addEventListener('click', onPdf);
+$('#jsonExportBtn').addEventListener('click', exportJSON);
+const importInput = $('#jsonImportInput');
+$('#jsonImportBtn').addEventListener('click', () => importInput.click());
+importInput.addEventListener('change', importJSON);
+window.giftedAPI = {
+    getState: () => ({ teachers, events, activeTags: Object.fromEntries(Object.entries(activeTags).map(([k, v]) => [k, [...v]])), avail, quotas }),
+    setState: (d) => { if(d.teachers)teachers=d.teachers;if(d.events)events=d.events;if(d.activeTags){activeTags={};Object.keys(d.activeTags).forEach(k=>activeTags[k]=new Set(d.activeTags[k]))}if(d.avail)avail=d.avail;if(d.quotas)quotas=d.quotas;renderAll();save() }
+};
+})();
+</script>
+</body>
+</html>
+
